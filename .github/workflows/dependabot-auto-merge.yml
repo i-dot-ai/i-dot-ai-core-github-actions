@@ -1,0 +1,116 @@
+# Auto-merge low-risk Dependabot PRs, label the rest `needs-human-review` for a human (or, later, the triage agent).
+# Low risk = minor/patch bump, in an ecosystem the caller's CI actually tests. GitHub merges only once the
+# branch ruleset's required checks pass, so the checks are the safety net, not this workflow.
+# A PR whose checks then fail gets the same label (job ci-failure), so the label is the one queue to work from.
+#
+# Caller prerequisites: required status checks on the default branch, and "Allow auto-merge" in repo settings.
+# Without required checks, `gh pr merge --auto` merges immediately.
+#
+# Caller (.github/workflows/dependabot-auto-merge.yml):
+#
+#   on:
+#     pull_request:
+#       types: [opened, synchronize, reopened]
+#     # Safe here: nothing from the PR is checked out or run, the job only calls the GitHub API.
+#     workflow_run: # zizmor: ignore[dangerous-triggers]
+#       workflows: ["Checks"] # every workflow that holds a required check
+#       types: [completed]
+#   permissions: {}
+#   jobs:
+#     auto-merge:
+#       if: github.event_name == 'workflow_run' || github.event.pull_request.user.login == 'dependabot[bot]'
+#       permissions:
+#         contents: write
+#         pull-requests: write
+#         issues: write # creates the label
+#       uses: i-dot-ai/i-dot-ai-core-github-actions/.github/workflows/dependabot-auto-merge.yml@<sha>
+#       with:
+#         # Only ecosystems a required check exercises, e.g. not github_actions if deploy workflows aren't PR checks.
+#         auto-merge-ecosystems: "uv npm_and_yarn"
+name: Dependabot auto-merge
+
+on:
+  workflow_call:
+    inputs:
+      auto-merge-ecosystems:
+        description: "Space-separated Dependabot ecosystem names to auto-merge, e.g. 'uv npm_and_yarn github_actions'"
+        type: string
+        required: true
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    # Not github.actor (spoofable). A human push to the branch is caught by fetch-metadata failing below.
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        continue-on-error: true # fails when a non-Dependabot commit is on the PR; handled below
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Decide
+        id: decide
+        env:
+          OUTCOME: ${{ steps.metadata.outcome }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          ALLOWED: ${{ inputs.auto-merge-ecosystems }}
+        run: |
+          reason=""
+          if [[ "$OUTCOME" != "success" ]]; then
+            reason="Dependabot metadata unavailable (non-Dependabot commits on the branch?)"
+          elif [[ "$UPDATE_TYPE" != "version-update:semver-minor" && "$UPDATE_TYPE" != "version-update:semver-patch" ]]; then
+            reason="update type is '${UPDATE_TYPE:-unknown}'"
+          elif [[ " $ALLOWED " != *" $ECOSYSTEM "* ]]; then
+            reason="ecosystem '$ECOSYSTEM' is not in the auto-merge list"
+          fi
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          echo "${reason:-auto-merging: $ECOSYSTEM $UPDATE_TYPE}"
+
+      - name: Enable auto-merge
+        if: steps.decide.outputs.reason == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR_URL"
+
+      - name: Leave for a human
+        if: steps.decide.outputs.reason != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          REASON: ${{ steps.decide.outputs.reason }}
+        run: |
+          # A later push can make a PR ineligible after auto-merge was enabled; turn it back off.
+          gh pr merge --disable-auto "$PR_URL" 2>/dev/null || true
+          gh label create needs-human-review --color D93F0B --description "Dependabot PR not eligible for auto-merge" --force
+          gh pr edit "$PR_URL" --add-label needs-human-review
+          echo "::notice::Not auto-merged: $REASON"
+
+  ci-failure:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      contains(fromJSON('["failure", "timed_out"]'), github.event.workflow_run.conclusion)
+    steps:
+      - name: Label the Dependabot PR whose checks failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+        run: |
+          # Only an open PR that Dependabot opened, and only if this run was on its current head (not a superseded push).
+          pr=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/pulls" --jq '.[]
+            | select(.state == "open" and .user.login == "dependabot[bot]" and .head.sha == env.HEAD_SHA)
+            | .html_url' | head -1)
+          if [[ -z "$pr" ]]; then
+            echo "No open Dependabot PR at $HEAD_SHA; nothing to do."
+            exit 0
+          fi
+          gh pr merge --disable-auto "$pr" 2>/dev/null || true
+          gh label create needs-human-review --color D93F0B --description "Dependabot PR not eligible for auto-merge" --force
+          gh pr edit "$pr" --add-label needs-human-review
+          echo "::notice::$WORKFLOW failed on $pr"
