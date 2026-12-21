@@ -9,6 +9,10 @@ on:
       RUNNER_LABEL:
         required: true
         type: string
+      USE_SELF_HOSTED_RUNNERS:
+        required: false
+        default: true
+        type: boolean
       PUBLIC_INFRA_DEPLOYMENT:
         required: true
         type: boolean
@@ -79,7 +83,7 @@ on:
 jobs:
   release-terraform:
     if: github.repository == 'i-dot-ai/${{ github.repository }}'
-    runs-on: ${{ inputs.RUNNER_LABEL }}
+    runs-on: ${{ inputs.USE_SELF_HOSTED_RUNNERS && inputs.RUNNER_LABEL || 'ubuntu-latest' }}
     environment: ${{ inputs.ENVIRONMENT }}
 
     permissions:

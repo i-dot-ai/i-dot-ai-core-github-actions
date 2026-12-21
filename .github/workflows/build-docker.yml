@@ -9,6 +9,10 @@ on:
       RUNNER_LABEL:
         required: true
         type: string
+      USE_SELF_HOSTED_RUNNERS:
+        required: false
+        default: true
+        type: boolean
       INFRASTRUCTURE_FOLDER: # Deprecated - to be removed
         required: false
         type: string
@@ -73,7 +77,7 @@ jobs:
   build-and-push-to-ecr:
     if: github.repository == 'i-dot-ai/${{ github.repository }}'
     name: Build and push to ECR
-    runs-on: ${{ inputs.RUNNER_LABEL }}
+    runs-on: ${{ inputs.USE_SELF_HOSTED_RUNNERS && inputs.RUNNER_LABEL || 'ubuntu-latest' }}
 
 
     steps:

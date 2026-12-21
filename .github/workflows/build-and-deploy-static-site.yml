@@ -25,6 +25,10 @@ on:
         required: false
         type: string
         default: "large"
+      USE_SELF_HOSTED_RUNNERS:
+        required: false
+        default: true
+        type: boolean
       NODE_VERSION:
         description: "Node.js version to use for building the static site"
         required: false
@@ -79,6 +83,7 @@ on:
 
 jobs:
   start-runner:
+    if: ${{ inputs.USE_SELF_HOSTED_RUNNERS }}
     uses: i-dot-ai/i-dot-ai-core-github-actions/.github/workflows/start-runner.yml@main
     with:
       EC2_INSTANCE_TYPE: ${{ inputs.EC2_INSTANCE_TYPE }}
@@ -90,7 +95,8 @@ jobs:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
 
   build-and-deploy:
-    runs-on: ${{ needs.start-runner.outputs.label }}
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ${{ inputs.USE_SELF_HOSTED_RUNNERS && needs.start-runner.outputs.label || 'ubuntu-latest' }}
     needs:
       - start-runner
     environment: ${{ inputs.ENVIRONMENT }}
@@ -213,7 +219,7 @@ jobs:
       - start-runner
       - build-and-deploy
       - smoke-test
-    runs-on: ${{ needs.start-runner.outputs.label }}
+    runs-on: ${{ inputs.USE_SELF_HOSTED_RUNNERS && needs.start-runner.outputs.label || 'ubuntu-latest' }}
     if: always()
     outputs:
       success: ${{ steps.success.outputs.success }}
@@ -236,7 +242,7 @@ jobs:
       - determine-success
     if: always()
     with:
-      RUNNER_LABEL: ${{ needs.start-runner.outputs.label }}
+      RUNNER_LABEL: ${{ inputs.USE_SELF_HOSTED_RUNNERS && needs.start-runner.outputs.label || 'ubuntu-latest' }}
       WORKFLOW_PASSED: ${{ needs.determine-success.outputs.success == 'true' }}
       SUCCESS_PAYLOAD: "{\"blocks\":[{\"type\":\"header\",\"text\":{\"type\":\"plain_text\",\"text\":\":airplane: ${{ github.repository }} - Static site deployed to ${{ inputs.ENVIRONMENT }} :large_green_circle:\"}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"${{ inputs.COMMIT_HASH }} successfully deployed to ${{ inputs.ENVIRONMENT }}\"}}]}"
       FAILURE_PAYLOAD: "{\"blocks\":[{\"type\":\"header\",\"text\":{\"type\":\"plain_text\",\"text\":\":x: ${{ github.repository }} - Static site deploy to ${{ inputs.ENVIRONMENT }} failed :x:\"}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"${{ inputs.COMMIT_HASH }} failed to deploy to ${{ inputs.ENVIRONMENT }}\"}}]}"
@@ -245,7 +251,7 @@ jobs:
 
   stop-runner:
     uses: i-dot-ai/i-dot-ai-core-github-actions/.github/workflows/stop-runner.yml@main
-    if: needs.start-runner.outputs.use-persisted == 0 && always()
+    if: inputs.USE_SELF_HOSTED_RUNNERS && needs.start-runner.outputs.use-persisted == 0 && always()
     needs:
       - start-runner
       - build-and-deploy
